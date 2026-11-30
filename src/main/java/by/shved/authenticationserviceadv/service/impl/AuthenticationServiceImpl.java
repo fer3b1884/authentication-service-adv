@@ -89,7 +89,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         );
         if (revokedCount != 1) {
             refreshTokenRepository.findByTokenId(oldTokenId)
-                    .filter(RefreshTokenEntity::isRevoked)
+                    .filter(token -> token.isRevoked() && token.getUserId().equals(userId))
                     .ifPresent(token -> refreshTokenRevocationService.revokeAllUserTokens(userId));
             throw new InvalidTokenException("Invalid or expired refresh token");
         }

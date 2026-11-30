@@ -23,6 +23,7 @@ public class AuthenticationController {
     private final UserCredentialsService userCredentialsService;
 
     @PostMapping("/login")
+    @PreAuthorize("hasAuthority('INTERNAL_SERVICE')")
     public ResponseEntity<TokenResponse> login(@Valid @RequestBody LoginRequest request) {
         return ResponseEntity.ok(authService.login(request));
     }

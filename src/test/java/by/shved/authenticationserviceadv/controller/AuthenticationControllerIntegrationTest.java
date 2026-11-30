@@ -1,261 +1,213 @@
 package by.shved.authenticationserviceadv.controller;
 
+import by.shved.authenticationserviceadv.dto.token.TokenResponse;
 import by.shved.authenticationserviceadv.entity.UserCredentialsEntity;
 import by.shved.authenticationserviceadv.entity.UserRole;
-import by.shved.authenticationserviceadv.repository.UserCredentialsRepository;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
 import org.springframework.http.MediaType;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 
+import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@Testcontainers
-@SpringBootTest
-@AutoConfigureMockMvc
-class AuthenticationControllerIntegrationTest {
-    @Autowired
-    private MockMvc mockMvc;
-    @Autowired
-    private UserCredentialsRepository userCredentialsRepository;
-    @Autowired
-    private PasswordEncoder passwordEncoder;
-
-    @Container
-    @ServiceConnection
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
-
-    private static final String JWT_SECRET = generateJwtSecret();
-
-    private static String generateJwtSecret() {
-        byte[] key = new byte[32];
-        new java.security.SecureRandom().nextBytes(key);
-        return java.util.Base64.getEncoder().encodeToString(key);
+class AuthenticationControllerIntegrationTest extends AbstractIntegrationTest {
+    @Test
+    void adminInitializer_whenApplicationStarts_createsAdmin() {
+        UserCredentialsEntity admin = userCredentialsRepository
+                .findByLogin(adminProperties.login())
+                .orElseThrow();
+        assertThat(admin.getUserId()).isEqualTo(adminProperties.userId());
+        assertThat(admin.getRole()).isEqualTo(UserRole.ROLE_ADMIN);
+        assertThat(passwordEncoder.matches(adminProperties.password(), admin.getPasswordHash())).isTrue();
     }
 
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("DB_URL", postgres::getJdbcUrl);
-        registry.add("DB_USERNAME", postgres::getUsername);
-        registry.add("DB_PASSWORD", postgres::getPassword);
-        registry.add("security.jwt.secret", () -> JWT_SECRET);
-    }
+    @Test
+    void saveCredentials_whenRequestIsValid_createsCredentials() throws Exception {
+        long userId = uniqueUserId();
+        String login = uniqueLogin();
 
-    @BeforeEach
-    void setUp() {
-        userCredentialsRepository.deleteAll();
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/credentials")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(credentialsRequest(userId, login, TEST_PASSWORD)))
+                .andExpect(status().isCreated());
 
-        UserCredentialsEntity user = new UserCredentialsEntity();
-        user.setUserId(1L);
-        user.setLogin("test-user");
-        user.setPasswordHash(passwordEncoder.encode("password123"));
-        user.setRole(UserRole.ROLE_USER);
-
-        userCredentialsRepository.saveAndFlush(user);
+        UserCredentialsEntity savedCredentials = userCredentialsRepository
+                .findByLogin(login)
+                .orElseThrow();
+        assertThat(savedCredentials.getUserId()).isEqualTo(userId);
+        assertThat(savedCredentials.getRole()).isEqualTo(UserRole.ROLE_USER);
+        assertThat(savedCredentials.getPasswordHash()).isNotEqualTo(TEST_PASSWORD);
+        assertThat(passwordEncoder.matches(TEST_PASSWORD, savedCredentials.getPasswordHash())).isTrue();
     }
 
     @Test
     void login_whenCredentialsAreValid_returnsTokens() throws Exception {
-        String request = """
-                {
-                    "login": "test-user",
-                    "password": "password123"
-                }
-                """;
+        UserCredentialsEntity credentials = createUserCredentials();
 
-        mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessToken").isNotEmpty())
-                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.expiresIn").isNumber());
+        TokenResponse response = login(credentials);
+
+        assertThat(response.accessToken()).isNotBlank();
+        assertThat(response.refreshToken()).isNotBlank();
+        assertThat(response.tokenType()).isNotBlank();
+        assertThat(response.expiresIn()).isPositive();
     }
 
     @Test
     void login_whenPasswordIsInvalid_returnsUnauthorized() throws Exception {
-        String request = """
-                {
-                  "login": "test-user",
-                  "password": "wrong-password"
-                }
-                """;
+        UserCredentialsEntity credentials = createUserCredentials();
 
-        mockMvc.perform(post("/api/v1/auth/login")
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/login")
+                        .header("X-Internal-Secret", internalSecret)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
+                        .content(loginRequest(credentials.getLogin(), "wrong-password")))
                 .andExpect(status().isUnauthorized());
     }
 
     @Test
     void login_whenUserDoesNotExist_returnsUnauthorized() throws Exception {
-        String request = """
-                {
-                  "login": "unknown-user",
-                  "password": "password123"
-                }
-                """;
-
-        mockMvc.perform(post("/api/v1/auth/login")
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/login")
+                        .header("X-Internal-Secret", internalSecret)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
+                        .content(loginRequest(uniqueLogin(), TEST_PASSWORD)))
                 .andExpect(status().isUnauthorized());
     }
 
     @Test
-    void login_whenLoginIsBlank_returnsBadRequest() throws Exception {
-        String request = """
-                {
-                  "login": "",
-                  "password": "password123"
-                }
-                """;
-
-        mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void login_whenPasswordIsBlank_returnsBadRequest() throws Exception {
-        String request = """
-                {
-                  "login": "test-user",
-                  "password": ""
-                }
-                """;
-
-        mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andExpect(status().isBadRequest());
-    }
-
-
-    @Test
     void validate_whenAccessTokenIsValid_returnsValid() throws Exception {
-        String accessToken = obtainAccessToken();
+        UserCredentialsEntity credentials = createUserCredentials();
+        TokenResponse tokens = login(credentials);
 
-        mockMvc.perform(post("/api/v1/auth/validate")
-                        .header("Authorization", "Bearer " + accessToken))
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/validate")
+                        .header("X-Internal-Secret", internalSecret)
+                        .header("Authorization", "Bearer " + tokens.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.valid").value(true))
-                .andExpect(jsonPath("$.userId").value(1))
-                .andExpect(jsonPath("$.role").value("ROLE_USER"));
+                .andExpect(jsonPath("$.userId").value(credentials.getUserId()))
+                .andExpect(jsonPath("$.role").value(UserRole.ROLE_USER.name()));
     }
 
     @Test
     void validate_whenTokenIsInvalid_returnsUnauthorized() throws Exception {
-        mockMvc.perform(post("/api/v1/auth/validate")
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/validate")
+                        .header("X-Internal-Secret", internalSecret)
                         .header("Authorization", "Bearer invalid-token"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.valid").value(false));
+    }
+
+    @Test
+    void validate_whenAuthorizationHeaderIsMissing_returnsBadRequest() throws Exception {
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/validate")
+                        .header("X-Internal-Secret", internalSecret))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void validate_whenAuthorizationHeaderHasInvalidFormat_returnsUnauthorized() throws Exception {
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/validate")
+                        .header("X-Internal-Secret", internalSecret)
+                        .header("Authorization", "invalid-format"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.valid").value(false));
     }
 
     @Test
     void refresh_whenRefreshTokenIsValid_returnsNewTokens() throws Exception {
-        String refreshToken = obtainRefreshToken();
-        String request = """
-                {
-                  "refreshToken": "%s"
-                }
-                """.formatted(refreshToken);
+        UserCredentialsEntity credentials = createUserCredentials();
+        TokenResponse oldTokens = login(credentials);
 
-        mockMvc.perform(post("/api/v1/auth/refresh")
+        String response = mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/refresh")
+                        .header("X-Internal-Secret", internalSecret)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
+                        .content(refreshTokenRequest(oldTokens.refreshToken())))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessToken").isNotEmpty())
-                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.expiresIn").isNumber());
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        TokenResponse newTokens = objectMapper.readValue(response, TokenResponse.class);
+        assertThat(newTokens.accessToken()).isNotBlank();
+        assertThat(newTokens.refreshToken()).isNotBlank();
+        assertThat(newTokens.accessToken()).isNotEqualTo(oldTokens.accessToken());
+        assertThat(newTokens.refreshToken()).isNotEqualTo(oldTokens.refreshToken());
     }
 
     @Test
     void refresh_whenRefreshTokenIsInvalid_returnsUnauthorized() throws Exception {
-        String request = """
-                {
-                  "refreshToken": "invalid-token"
-                }
-                """;
-
-        mockMvc.perform(post("/api/v1/auth/refresh")
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/refresh")
+                        .header("X-Internal-Secret", internalSecret)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
+                        .content(refreshTokenRequest("invalid-token")))
                 .andExpect(status().isUnauthorized());
     }
 
     @Test
-    void refresh_whenRefreshTokenIsBlank_returnsBadRequest() throws Exception {
-        String request = """
-                {
-                  "refreshToken": ""
-                }
-                """;
+    void login_whenInternalSecretIsMissing_returnsUnauthorized() throws Exception {
+        UserCredentialsEntity credentials = createUserCredentials();
 
-        mockMvc.perform(post("/api/v1/auth/refresh")
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/login")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
+                        .content(loginRequest(credentials.getLogin(), TEST_PASSWORD)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void login_whenInternalSecretIsInvalid_returnsUnauthorized() throws Exception {
+        UserCredentialsEntity credentials = createUserCredentials();
+
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/login")
+                        .header("X-Internal-Secret", "invalid-secret")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginRequest(credentials.getLogin(), TEST_PASSWORD)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refresh_whenTokenWasAlreadyUsed_returnsUnauthorized() throws Exception {
+        UserCredentialsEntity credentials = createUserCredentials();
+        TokenResponse oldTokens = login(credentials);
+
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/refresh")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(refreshTokenRequest(oldTokens.refreshToken())))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/refresh")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(refreshTokenRequest(oldTokens.refreshToken())))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void saveCredentials_whenLoginAlreadyExists_returnsConflict() throws Exception {
+        UserCredentialsEntity existingCredentials = createUserCredentials();
+
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/credentials")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(credentialsRequest(
+                                uniqueUserId(),
+                                existingCredentials.getLogin(),
+                                TEST_PASSWORD
+                        )))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void saveCredentials_whenRequestIsInvalid_returnsBadRequest() throws Exception {
+        mockMvc.perform(post(AUTHENTICATION_SERVICE_URL + "/credentials")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                                "userId": -1,
+                                "login": "",
+                                "password": ""
+                            }
+                            """))
                 .andExpect(status().isBadRequest());
-    }
-
-    private String obtainAccessToken() throws Exception {
-        String request = """
-                {
-                  "login": "test-user",
-                  "password": "password123"
-                }
-                """;
-
-        String response = mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString();
-
-        return JsonMapper.builder()
-                .build()
-                .readTree(response)
-                .get("accessToken")
-                .asText();
-    }
-
-    private String obtainRefreshToken() throws Exception {
-        String request = """
-                {
-                  "login": "test-user",
-                  "password": "password123"
-                }
-                """;
-
-        String response = mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString();
-
-        return JsonMapper.builder()
-                .build()
-                .readTree(response)
-                .get("refreshToken")
-                .asText();
     }
 }
