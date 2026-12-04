@@ -64,7 +64,9 @@ public class JwtService {
             return Optional.empty();
         }
         try {
-            Claims claims = parseClaims(token);
+            Claims claims = jwtParser
+                    .parseSignedClaims(token)
+                    .getPayload();
             String subject = claims.getSubject();
             String idStr = claims.getId();
             String roleStr = claims.get(CLAIM_ROLE, String.class);
@@ -84,11 +86,5 @@ public class JwtService {
         } catch (JwtException | IllegalArgumentException exception) {
             return Optional.empty();
         }
-    }
-
-    private Claims parseClaims(String token) {
-        return jwtParser
-                .parseSignedClaims(token)
-                .getPayload();
     }
 }
