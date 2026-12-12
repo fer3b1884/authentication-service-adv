@@ -8,8 +8,13 @@ Microservice for user credentials management and JWT access/refresh token issuan
    ```bash
    cp .env.example .env
    ```
+   
+2. Generate a 256-bit Base64 JWT secret and set the same value in `JWT_SECRET` and `DOCKER_JWT_SECRET` across all services (API Gateway, User Service, Authentication Service etc.):
+   ```bash
+   openssl rand -base64 32
+   ```
 
-2. Build and start the service with PostgreSQL:
+3. Build and start the service with PostgreSQL:
    ```bash
    docker compose up --build -d
    ```

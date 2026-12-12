@@ -1,9 +1,9 @@
 package by.shved.authenticationserviceadv.config;
 
+import by.shved.authenticationserviceadv.config.property.AdminProperties;
 import by.shved.authenticationserviceadv.entity.UserCredentialsEntity;
 import by.shved.authenticationserviceadv.entity.UserRole;
 import by.shved.authenticationserviceadv.repository.UserCredentialsRepository;
-import by.shved.authenticationserviceadv.config.property.AdminProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
